@@ -3,22 +3,15 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 
 	"github.com/spf13/cobra"
 )
 
 func main() {
 	if err := run(); err != nil {
-		exitErr := &exec.ExitError{}
-		if errors.As(err, &exitErr) {
-			os.Exit(exitErr.ExitCode())
-		}
-
 		fmt.Fprintf(os.Stderr, "error: %v", err)
 		os.Exit(1)
 	}

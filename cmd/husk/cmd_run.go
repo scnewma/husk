@@ -46,7 +46,7 @@ func runCommand(_ *slog.Logger) *cobra.Command {
 			c := exec.Command("/proc/self/exe",
 				append(opts.ChildFlags(), args...)...)
 			c.SysProcAttr = &syscall.SysProcAttr{
-				Cloneflags: unix.CLONE_NEWUTS | unix.CLONE_NEWNS,
+				Cloneflags: unix.CLONE_NEWUTS | unix.CLONE_NEWNS | unix.CLONE_NEWPID,
 			}
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
@@ -72,14 +72,6 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 			if opts.Hostname != "" {
 				if err := unix.Sethostname([]byte(opts.Hostname)); err != nil {
 					return fmt.Errorf("setting hostname: %w", err)
-				}
-			}
-			if DebugEnabled() {
-				path, err := os.Readlink("/proc/self/ns/uts")
-				if err != nil {
-					logger.Error("ns/uts: readlink error", "error", err)
-				} else {
-					logger.Debug("ns/uts", "namespace", path)
 				}
 			}
 
@@ -124,11 +116,34 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 				}
 			}
 
-			c := exec.Command(args[0], args[1:]...)
-			c.Stdin = os.Stdin
-			c.Stdout = os.Stdout
-			c.Stderr = os.Stderr
-			return c.Run()
+			// Mount /proc
+			if err := unix.Mount("proc", "/proc", "proc", 0, ""); err != nil {
+				return fmt.Errorf("mounting /proc: %w", err)
+			}
+
+			if DebugEnabled() {
+				uts, err := os.Readlink("/proc/self/ns/uts")
+				if err != nil {
+					logger.Error("ns/uts: readlink error", "error", err)
+				} else {
+					logger.Debug("ns/uts", "namespace", uts)
+				}
+
+				pid, err := os.Readlink("/proc/self/ns/pid")
+				if err != nil {
+					logger.Error("ns/pid: readlink error", "error", err)
+				} else {
+					logger.Debug("ns/pid", "namespace", pid)
+				}
+			}
+
+			// TODO: Stage 5 Extension Challenge, support --init
+
+			arg0, err := exec.LookPath(args[0])
+			if err != nil {
+				return fmt.Errorf("converting arg0 to absolute path: %w", err)
+			}
+			return unix.Exec(arg0, args, os.Environ())
 		},
 	}
 

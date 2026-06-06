@@ -371,7 +371,26 @@ PID namespaces affect process numbering. `/proc` must be mounted from inside the
 
 ## Extension challenge
 
-Handle zombie reaping when your process is PID 1.
+Add an optional init-wrapper mode:
+
+```sh
+sudo husk run --init --rootfs ./rootfs /bin/sh
+```
+
+In normal Stage 5 mode, `husk child` should `exec` the requested command, so the requested command becomes PID 1 and your Go setup process disappears.
+
+With `--init`, do the opposite: keep a tiny `husk init` process as PID 1, start the requested command as its child, forward signals to it, reap zombies with `waitpid`, and exit with the child command's exit code.
+
+Expected process shapes:
+
+```txt
+normal mode:
+  PID 1: /bin/sh
+
+--init mode:
+  PID 1: husk init
+  PID 2: /bin/sh
+```
 
 ---
 

@@ -46,7 +46,10 @@ func runCommand(_ *slog.Logger) *cobra.Command {
 			c := exec.Command("/proc/self/exe",
 				append(opts.ChildFlags(), args...)...)
 			c.SysProcAttr = &syscall.SysProcAttr{
-				Cloneflags: unix.CLONE_NEWUTS | unix.CLONE_NEWNS | unix.CLONE_NEWPID,
+				Cloneflags: unix.CLONE_NEWUTS |
+					unix.CLONE_NEWNS |
+					unix.CLONE_NEWPID |
+					unix.CLONE_NEWIPC,
 			}
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
@@ -121,24 +124,25 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 				return fmt.Errorf("mounting /proc: %w", err)
 			}
 
-			if DebugEnabled() {
-				uts, err := os.Readlink("/proc/self/ns/uts")
-				if err != nil {
-					logger.Error("ns/uts: readlink error", "error", err)
-				} else {
-					logger.Debug("ns/uts", "namespace", uts)
-				}
+			// Mount /dev/mqueue for IPC
+			if err := os.MkdirAll("/dev/mqueue", 0755); err != nil {
+				return fmt.Errorf("create /dev/mqueue: %w", err)
+			}
 
-				pid, err := os.Readlink("/proc/self/ns/pid")
-				if err != nil {
-					logger.Error("ns/pid: readlink error", "error", err)
-				} else {
-					logger.Debug("ns/pid", "namespace", pid)
-				}
+			if err := unix.Mount("mqueue", "/dev/mqueue", "mqueue", 0, ""); err != nil {
+				return fmt.Errorf("mount mqueue: %w", err)
+			}
+
+			// Debug: Log namespaces
+			if DebugEnabled() {
+				debugNamespace(logger, "uts")
+				debugNamespace(logger, "pid")
+				debugNamespace(logger, "ipc")
 			}
 
 			// TODO: Stage 5 Extension Challenge, support --init
 
+			// exec contained process
 			arg0, err := exec.LookPath(args[0])
 			if err != nil {
 				return fmt.Errorf("converting arg0 to absolute path: %w", err)
@@ -150,4 +154,13 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 	opts.AddFlags(cmd)
 
 	return cmd
+}
+
+func debugNamespace(logger *slog.Logger, ns string) {
+	v, err := os.Readlink("/proc/self/ns/" + ns)
+	if err != nil {
+		logger.Error(fmt.Sprintf("ns/%s: readlink error", ns), "error", err)
+	} else {
+		logger.Debug("ns/"+ns, "namespace", v)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -69,7 +70,9 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// UTS namespace
 			if opts.Hostname != "" {
-				unix.Sethostname([]byte(opts.Hostname))
+				if err := unix.Sethostname([]byte(opts.Hostname)); err != nil {
+					return fmt.Errorf("setting hostname: %w", err)
+				}
 			}
 			if DebugEnabled() {
 				path, err := os.Readlink("/proc/self/ns/uts")
@@ -85,10 +88,39 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 				return fmt.Errorf("setting mounts to private: %w", err)
 			}
 
-			// Chroot
+			// Pivot root
 			if opts.RootFS != "" {
-				if err := unix.Chroot(opts.RootFS); err != nil {
-					return fmt.Errorf("chooting into %s: %w", opts.RootFS, err)
+				rootfs, err := filepath.Abs(opts.RootFS)
+				if err != nil {
+					return fmt.Errorf("getting absolute rootfs path: %w", err)
+				}
+
+				// bind mount rootfs as pivot_root requires this
+				err = unix.Mount(rootfs, rootfs, "", unix.MS_BIND|unix.MS_REC, "")
+				if err != nil {
+					return fmt.Errorf("bind mounting rootfs: %w", err)
+				}
+
+				oldRoot := filepath.Join(rootfs, ".oldroot")
+
+				if err := os.MkdirAll(oldRoot, 0700); err != nil {
+					return fmt.Errorf("mkdir %s: %w", oldRoot, err)
+				}
+
+				if err := unix.PivotRoot(rootfs, oldRoot); err != nil {
+					return fmt.Errorf("pivoting root: %w", err)
+				}
+
+				if err := os.Chdir("/"); err != nil {
+					return fmt.Errorf("chdir /: %w", err)
+				}
+
+				if err := unix.Unmount("/.oldroot", unix.MNT_DETACH); err != nil {
+					return fmt.Errorf("umount(/.oldrootfs, MNT_DETACH): %w", err)
+				}
+
+				if err := os.Remove("/.oldroot"); err != nil {
+					return fmt.Errorf("rm /.oldroot: %w", err)
 				}
 			}
 

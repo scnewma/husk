@@ -15,17 +15,22 @@ import (
 
 type runFlags struct {
 	Hostname string
+	RootFS   string
 }
 
 func (f *runFlags) AddFlags(cmd *cobra.Command) {
 	fs := cmd.Flags()
 	fs.StringVar(&f.Hostname, "hostname", "", "Container host name")
+	fs.StringVar(&f.RootFS, "rootfs", "", "Rootfs to chroot into")
 }
 
 func (f *runFlags) ChildFlags() []string {
 	fs := []string{"child"}
 	if f.Hostname != "" {
 		fs = append(fs, "--hostname", f.Hostname)
+	}
+	if f.RootFS != "" {
+		fs = append(fs, "--rootfs", f.RootFS)
 	}
 	fs = append(fs, "--")
 	return fs
@@ -62,20 +67,28 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 		Use:    "child",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// UTS namespace
 			if opts.Hostname != "" {
 				unix.Sethostname([]byte(opts.Hostname))
 			}
-
-			if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
-				return fmt.Errorf("setting mounts to private: %w", err)
-			}
-
 			if DebugEnabled() {
 				path, err := os.Readlink("/proc/self/ns/uts")
 				if err != nil {
 					logger.Error("ns/uts: readlink error", "error", err)
 				} else {
 					logger.Debug("ns/uts", "namespace", path)
+				}
+			}
+
+			// Mount namespace
+			if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+				return fmt.Errorf("setting mounts to private: %w", err)
+			}
+
+			// Chroot
+			if opts.RootFS != "" {
+				if err := unix.Chroot(opts.RootFS); err != nil {
+					return fmt.Errorf("chooting into %s: %w", opts.RootFS, err)
 				}
 			}
 

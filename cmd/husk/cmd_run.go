@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ func (f *runFlags) ChildFlags() []string {
 	if f.Hostname != "" {
 		fs = append(fs, "--hostname", f.Hostname)
 	}
+	fs = append(fs, "--")
 	return fs
 }
 
@@ -38,7 +40,7 @@ func runCommand(_ *slog.Logger) *cobra.Command {
 			c := exec.Command("/proc/self/exe",
 				append(opts.ChildFlags(), args...)...)
 			c.SysProcAttr = &syscall.SysProcAttr{
-				Cloneflags: unix.CLONE_NEWUTS,
+				Cloneflags: unix.CLONE_NEWUTS | unix.CLONE_NEWNS,
 			}
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
@@ -62,6 +64,10 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.Hostname != "" {
 				unix.Sethostname([]byte(opts.Hostname))
+			}
+
+			if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+				return fmt.Errorf("setting mounts to private: %w", err)
 			}
 
 			if DebugEnabled() {

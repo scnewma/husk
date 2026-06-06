@@ -72,10 +72,12 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// UTS namespace
-			if opts.Hostname != "" {
-				if err := unix.Sethostname([]byte(opts.Hostname)); err != nil {
-					return fmt.Errorf("setting hostname: %w", err)
-				}
+			hostname := opts.Hostname
+			if hostname == "" {
+				hostname = generateHostname()
+			}
+			if err := unix.Sethostname([]byte(hostname)); err != nil {
+				return fmt.Errorf("setting hostname: %w", err)
 			}
 
 			// Mount namespace

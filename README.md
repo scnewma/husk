@@ -657,293 +657,537 @@ In a shared network namespace, `localhost` is shared too.
 
 ## Goal
 
-Give each pod an IP address on a simple host bridge, implemented from code.
+Give each pod an IP address on a simple host bridge.
 
-For this learning stage, shell out to `ip`, `nsenter`, `sysctl`, and `iptables`. Later you can replace this with netlink/nftables libraries.
+Keep this stage code-driven, but implement it in small pieces. Each sub-step has a verification command so you know exactly what changed.
 
-The target network looks like this:
+Target shape:
 
 ```txt
-host netns:
+host network namespace:
   husk0       10.88.0.1/16
     |
-  vh-<pod>    host side of veth
+  host veth   attached to husk0
     |
     | virtual ethernet cable
     |
-pod netns:
+pod network namespace:
   eth0        10.88.0.x/16
   default via 10.88.0.1
 ```
 
----
-
-## Stage 10.1: Add a command runner
-
-Create a helper for invoking host networking tools:
-
-```go
-func runCmd(name string, args ...string) error {
-	c := exec.Command(name, args...)
-	c.Stdout = os.Stdout
-	c.Stderr = os.Stderr
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("%s %v: %w", name, args, err)
-	}
-	return nil
-}
-```
-
-For commands where failure is okay, add:
-
-```go
-func tryRunCmd(name string, args ...string) {
-	_ = runCmd(name, args...)
-}
-```
+You can shell out to `ip`, `nsenter`, `sysctl`, and `iptables` for this stage. The learning goal is understanding the network objects, not netlink APIs yet.
 
 ---
 
-## Stage 10.2: Ensure the host bridge exists
+## Stage 10.1: Add a small command execution helper
 
-Implement:
+### Goal
 
-```go
-const (
-	bridgeName = "husk0"
-	bridgeCIDR = "10.88.0.1/16"
-)
+Your runtime needs to execute host networking commands and return useful errors when they fail.
 
-func ensureBridge() error {
-	if err := exec.Command("ip", "link", "show", bridgeName).Run(); err == nil {
-		_ = runCmd("ip", "link", "set", bridgeName, "up")
-		return nil
-	}
+### What to implement
 
-	if err := runCmd("ip", "link", "add", bridgeName, "type", "bridge"); err != nil {
-		return err
-	}
-	if err := runCmd("ip", "addr", "add", bridgeCIDR, "dev", bridgeName); err != nil {
-		return err
-	}
-	if err := runCmd("ip", "link", "set", bridgeName, "up"); err != nil {
-		return err
-	}
-	return nil
-}
-```
+Add a helper that runs a command with arguments, connects stdout/stderr to the terminal, and wraps errors with the command that failed.
 
-Call this from `pod create` after the pause process starts.
-
----
-
-## Stage 10.3: Generate safe interface names
-
-Linux interface names are limited to 15 characters. Do not use the raw pod name directly.
-
-Implement something like:
-
-```go
-func podInterfaceNames(podName string) (hostIf string, podIf string) {
-	sum := sha256.Sum256([]byte(podName))
-	suffix := hex.EncodeToString(sum[:])[:8]
-	return "vh" + suffix, "vp" + suffix
-}
-```
-
-Examples:
+Conceptually:
 
 ```txt
-host side: vh1a2b3c4d
-pod side:  vp1a2b3c4d
+run "ip link add husk0 type bridge"
+if it fails, return an error that includes the full command
 ```
+
+You will use this helper for every networking operation in this stage.
+
+### Verification
+
+Temporarily call the helper from a harmless path, or add a throwaway debug command if needed:
+
+```sh
+sudo ./husk ...
+```
+
+Verify that when a command fails, the error tells you which command failed. For example, a missing command should produce something understandable, not just `exit status 1`.
 
 ---
 
-## Stage 10.4: Create and attach the veth pair
+## Stage 10.2: Ensure the bridge exists
 
-Implement the host-side half:
+### Goal
 
-```go
-func createVeth(hostIf, podIf string) error {
-	// Clean up from a previous failed create. Deleting one side deletes the pair.
-	tryRunCmd("ip", "link", "del", hostIf)
+Create a host bridge named `husk0` with IP address `10.88.0.1/16`.
 
-	if err := runCmd("ip", "link", "add", hostIf, "type", "veth", "peer", "name", podIf); err != nil {
-		return err
-	}
-	if err := runCmd("ip", "link", "set", hostIf, "master", bridgeName); err != nil {
-		return err
-	}
-	if err := runCmd("ip", "link", "set", hostIf, "up"); err != nil {
-		return err
-	}
-	return nil
-}
+### What to implement
+
+When creating a pod, ensure this bridge exists:
+
+```txt
+husk0
+  type: bridge
+  address: 10.88.0.1/16
+  state: up
 ```
 
----
+The logic should be idempotent:
 
-## Stage 10.5: Move the pod side into the pause netns
-
-Implement:
-
-```go
-func moveVethToPod(podIf string, pausePID int) error {
-	return runCmd("ip", "link", "set", podIf, "netns", strconv.Itoa(pausePID))
-}
+```txt
+if husk0 already exists:
+  make sure it is up
+else:
+  create bridge
+  assign 10.88.0.1/16
+  bring it up
 ```
 
-After this, `podIf` no longer exists in the host network namespace.
+Shell commands your code will roughly perform:
 
----
-
-## Stage 10.6: Configure `eth0` inside the pod netns
-
-Use `nsenter` for now:
-
-```go
-func nsenterNet(pausePID int, args ...string) error {
-	full := append([]string{"-t", strconv.Itoa(pausePID), "-n"}, args...)
-	return runCmd("nsenter", full...)
-}
-
-func configurePodInterface(pausePID int, podIf string, podIP string) error {
-	if err := nsenterNet(pausePID, "ip", "link", "set", podIf, "name", "eth0"); err != nil {
-		return err
-	}
-	if err := nsenterNet(pausePID, "ip", "addr", "add", podIP+"/16", "dev", "eth0"); err != nil {
-		return err
-	}
-	if err := nsenterNet(pausePID, "ip", "link", "set", "eth0", "up"); err != nil {
-		return err
-	}
-	if err := nsenterNet(pausePID, "ip", "link", "set", "lo", "up"); err != nil {
-		return err
-	}
-	if err := nsenterNet(pausePID, "ip", "route", "add", "default", "via", "10.88.0.1"); err != nil {
-		return err
-	}
-	return nil
-}
+```txt
+ip link show husk0
+ip link add husk0 type bridge
+ip addr add 10.88.0.1/16 dev husk0
+ip link set husk0 up
 ```
 
-For the first version, hardcode:
+Do not create the veth pair yet.
 
-```go
-podIP := "10.88.0.2"
-```
+### Verification
 
-Later, store allocated pod IPs in `pod.json`.
-
----
-
-## Stage 10.7: Wire it into `pod create`
-
-After the pause process starts and before writing pod state:
-
-```go
-func setupPodNetwork(podName string, pausePID int, podIP string) error {
-	if err := ensureBridge(); err != nil {
-		return err
-	}
-
-	hostIf, podIf := podInterfaceNames(podName)
-
-	if err := createVeth(hostIf, podIf); err != nil {
-		return err
-	}
-	if err := moveVethToPod(podIf, pausePID); err != nil {
-		return err
-	}
-	if err := configurePodInterface(pausePID, podIf, podIP); err != nil {
-		return err
-	}
-	return nil
-}
-```
-
-In `pod create`:
-
-```go
-podIP := "10.88.0.2"
-if err := setupPodNetwork(podName, c.Process.Pid, podIP); err != nil {
-	_ = c.Process.Signal(syscall.SIGTERM)
-	return fmt.Errorf("setup pod network: %w", err)
-}
-```
-
-Also add fields to pod state:
-
-```go
-type PodState struct {
-	Name      string    `json:"name"`
-	PausePID  int       `json:"pause_pid"`
-	PodIP     string    `json:"pod_ip"`
-	HostIf    string    `json:"host_if"`
-	CreatedAt time.Time `json:"created_at"`
-}
-```
-
----
-
-## Stage 10.8: Clean up networking in `pod rm`
-
-Before removing pod state, delete the host side of the veth pair:
-
-```go
-func cleanupPodNetwork(state PodState) {
-	if state.HostIf != "" {
-		tryRunCmd("ip", "link", "del", state.HostIf)
-	}
-}
-```
-
-Call it from `pod rm` after reading state:
-
-```go
-cleanupPodNetwork(state)
-```
-
-Deleting one side of a veth pair deletes the whole pair. The bridge can remain.
-
----
-
-## Stage 10.9: Add forwarding and NAT from code
-
-For outbound internet, add:
-
-```go
-func enableForwardingAndNAT() error {
-	if err := runCmd("sysctl", "-w", "net.ipv4.ip_forward=1"); err != nil {
-		return err
-	}
-
-	// Avoid duplicate NAT rules if possible.
-	check := exec.Command("iptables", "-t", "nat", "-C", "POSTROUTING", "-s", "10.88.0.0/16", "!", "-o", bridgeName, "-j", "MASQUERADE")
-	if err := check.Run(); err == nil {
-		return nil
-	}
-
-	return runCmd("iptables", "-t", "nat", "-A", "POSTROUTING", "-s", "10.88.0.0/16", "!", "-o", bridgeName, "-j", "MASQUERADE")
-}
-```
-
-Call it from `pod create` after `ensureBridge`.
-
-For a learning runtime, it is okay to leave the NAT rule installed globally. Later, add a `husk network cleanup` command.
-
----
-
-## Stage 10.10: Verify through husk only
+Run:
 
 ```sh
 sudo ./husk pod create demo
-sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ip addr show eth0; ip route; ping -c 1 10.88.0.1'
+ip link show husk0
+ip addr show husk0
+```
+
+Expected:
+
+```txt
+husk0 exists
+husk0 is UP
+husk0 has 10.88.0.1/16
+```
+
+Also verify idempotency:
+
+```sh
+sudo ./husk pod create demo2
+ip addr show husk0
+```
+
+Creating another pod should not fail just because `husk0` already exists.
+
+---
+
+## Stage 10.3: Generate safe veth names
+
+### Goal
+
+Pick deterministic, short interface names for each pod.
+
+Linux interface names are limited to 15 characters, so do not use arbitrary pod names directly.
+
+### What to implement
+
+Generate two names from the pod name:
+
+```txt
+host side: vh<short-id>
+pod side:  vp<short-id>
+```
+
+Example:
+
+```txt
+pod name: demo
+host if:  vh1a2b3c4d
+pod if:   vp1a2b3c4d
+```
+
+A short hash of the pod name is fine.
+
+Store at least the host-side interface name in pod state so `pod rm` can clean it up later.
+
+### Verification
+
+After `pod create`, inspect `pod.json`:
+
+```sh
+sudo cat ./husk-state/pods/demo/pod.json
+```
+
+Expected: state includes something like:
+
+```json
+{
+  "host_if": "vh...",
+  "pod_ip": "10.88.0.2"
+}
+```
+
+No network behavior needs to work yet. This step is about stable naming/state.
+
+---
+
+## Stage 10.4: Create the veth pair
+
+### Goal
+
+Create a virtual ethernet pair for the pod.
+
+### What to implement
+
+During `pod create`, after the bridge exists, create:
+
+```txt
+host veth: stays on host
+pod veth:  will later move into pod netns
+```
+
+The command your code will roughly perform:
+
+```txt
+ip link add <host-if> type veth peer name <pod-if>
+```
+
+Before creating it, clean up any stale host-side interface with the same name. Deleting one side of a veth pair deletes both sides.
+
+Do not move it into the pod namespace yet.
+
+### Verification
+
+Run:
+
+```sh
+sudo ./husk pod create demo
+ip link show <host-if>
+ip link show <pod-if>
+```
+
+Expected:
+
+```txt
+both interfaces exist on the host
+```
+
+At this point, neither side is attached to the bridge yet.
+
+---
+
+## Stage 10.5: Attach the host side to `husk0`
+
+### Goal
+
+Plug the host side of the veth pair into the bridge.
+
+### What to implement
+
+After creating the veth pair:
+
+```txt
+set <host-if> master husk0
+set <host-if> up
+```
+
+The commands your code will roughly perform:
+
+```txt
+ip link set <host-if> master husk0
+ip link set <host-if> up
+```
+
+### Verification
+
+Run:
+
+```sh
+bridge link
+ip link show <host-if>
+```
+
+Expected:
+
+```txt
+<host-if> is attached to husk0
+<host-if> is UP
+```
+
+The pod still has no `eth0` yet.
+
+---
+
+## Stage 10.6: Move the pod side into the pause process netns
+
+### Goal
+
+Move the pod side of the veth pair into the pod's shared network namespace.
+
+### What to implement
+
+After the pause process starts, use its PID as the namespace target:
+
+```txt
+ip link set <pod-if> netns <pause-pid>
+```
+
+After this, `<pod-if>` disappears from the host network namespace and appears inside the pause process's network namespace.
+
+### Verification
+
+Find the pause PID from pod state:
+
+```sh
+pause_pid=$(grep -o '"pause_pid":[0-9]*' ./husk-state/pods/demo/pod.json | cut -d: -f2)
+```
+
+Then verify from host:
+
+```sh
+ip link show <pod-if>
+```
+
+Expected: this should fail because the interface moved out of the host namespace.
+
+Verify inside the pod netns:
+
+```sh
+sudo nsenter -t "$pause_pid" -n ip link show <pod-if>
+```
+
+Expected: the interface exists inside the pod netns.
+
+---
+
+## Stage 10.7: Configure `eth0` inside the pod netns
+
+### Goal
+
+Rename the pod-side veth to `eth0`, assign the pod IP, bring links up, and add a route.
+
+### What to implement
+
+Run these operations inside the pause process's network namespace:
+
+```txt
+rename <pod-if> to eth0
+assign 10.88.0.2/16 to eth0
+bring eth0 up
+bring lo up
+add default route via 10.88.0.1
+```
+
+Using `nsenter` from your code is fine for now:
+
+```txt
+nsenter -t <pause-pid> -n ip ...
+```
+
+For the first version, hardcode one pod IP:
+
+```txt
+10.88.0.2
+```
+
+Later, add IP allocation so multiple pods can coexist.
+
+### Verification
+
+```sh
+sudo nsenter -t "$pause_pid" -n ip addr show eth0
+sudo nsenter -t "$pause_pid" -n ip route
+sudo nsenter -t "$pause_pid" -n ping -c 1 10.88.0.1
+```
+
+Expected:
+
+```txt
+eth0 has 10.88.0.2/16
+default route points at 10.88.0.1
+ping to 10.88.0.1 succeeds
+```
+
+This is the most important checkpoint. Do not move to NAT until pod-to-host bridge ping works.
+
+---
+
+## Stage 10.8: Verify from a husk container
+
+### Goal
+
+Confirm that containers joined to the pod see and use the configured pod network.
+
+### What to implement
+
+No new implementation if Stage 8 works. This verifies that `pod run` joins the pause process's network namespace correctly.
+
+### Verification
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c '
+  ip addr show eth0
+  ip route
+  ping -c 1 10.88.0.1
+'
+```
+
+Expected:
+
+```txt
+container sees eth0
+container sees default route
+container can ping 10.88.0.1
+```
+
+If `nsenter` verification worked but this fails, your `pod run` path is probably not joining the pod network namespace correctly.
+
+---
+
+## Stage 10.9: Clean up pod networking
+
+### Goal
+
+Remove the pod's veth pair when the pod is removed.
+
+### What to implement
+
+In `pod rm`, delete the host-side veth interface stored in pod state:
+
+```txt
+ip link del <host-if>
+```
+
+Deleting the host side deletes the pair. The pod side may already be gone if the netns is gone.
+
+Leave `husk0` in place for now. It is shared runtime infrastructure.
+
+### Verification
+
+```sh
+sudo ./husk pod rm demo
+ip link show <host-if>
+```
+
+Expected:
+
+```txt
+<host-if> no longer exists
+```
+
+Also verify the pause process is gone:
+
+```sh
+sudo kill -0 "$pause_pid"
+```
+
+Expected: command fails.
+
+---
+
+## Stage 10.10: Enable host forwarding
+
+### Goal
+
+Allow the host to route packets from the pod network to other networks.
+
+### What to implement
+
+Have your runtime enable IPv4 forwarding:
+
+```txt
+sysctl -w net.ipv4.ip_forward=1
+```
+
+This is a host-level setting. For the learning version, doing this during `pod create` is okay.
+
+### Verification
+
+```sh
+cat /proc/sys/net/ipv4/ip_forward
+```
+
+Expected:
+
+```txt
+1
+```
+
+This alone does not make internet access work. It only allows forwarding.
+
+---
+
+## Stage 10.11: Add NAT for outbound internet
+
+### Goal
+
+Allow pod traffic from `10.88.0.0/16` to reach the internet through the host's normal network interface.
+
+### What to implement
+
+Add a NAT masquerade rule for traffic leaving the host, excluding traffic going back to `husk0`.
+
+The rule your code will roughly install:
+
+```txt
+iptables -t nat -A POSTROUTING -s 10.88.0.0/16 ! -o husk0 -j MASQUERADE
+```
+
+Before adding it, check whether it already exists so repeated `pod create` calls do not add duplicates.
+
+For a learning runtime, it is okay to leave this rule installed. Later, add a network cleanup command.
+
+### Verification
+
+```sh
+sudo iptables -t nat -S | grep '10.88.0.0/16'
+```
+
+Expected: one MASQUERADE rule for the pod CIDR.
+
+Then test outbound IP traffic:
+
+```sh
 sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 1.1.1.1'
 ```
 
-If IP ping works but DNS does not, copy resolver config into your rootfs or add a later stage for generating `/etc/resolv.conf`.
+Expected: ping succeeds.
+
+If this fails, check in order:
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 10.88.0.1'
+cat /proc/sys/net/ipv4/ip_forward
+sudo iptables -t nat -S
+```
+
+---
+
+## Stage 10.12: DNS check
+
+### Goal
+
+Distinguish network reachability from DNS configuration.
+
+### What to implement
+
+Nothing required in the runtime yet. Alpine minirootfs may not have useful resolver config.
+
+For now, either copy the host resolver config into the rootfs or add a later stage where `husk` generates `/etc/resolv.conf` for containers.
+
+### Verification
+
+If this works:
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 1.1.1.1'
+```
+
+but this fails:
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 alpine.org'
+```
+
+then networking works and DNS is the missing piece.
 
 ## What you should learn
 

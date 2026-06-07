@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -44,6 +46,7 @@ type PodState struct {
 	Name      string    `json:"name"`
 	PausePID  int       `json:"pause_pid"`
 	CreatedAt time.Time `json:"created_at"`
+	HostIf    string    `json:"host_if"`
 }
 
 func podCreateCommand() *cobra.Command {
@@ -81,13 +84,22 @@ func podCreateCommand() *cobra.Command {
 			if err := EnsureBridge(bridgeName, bridgeCIDR); err != nil {
 				return err
 			}
+			hostif, podif := podInterfaceNames(podName)
+			if err := CreateVethPair(hostif, podif, bridgeName); err != nil {
+				return err
+			}
 			if err := BringUpLoopbackIf(pid); err != nil {
 				return err
 			}
 
 			// save pod state
 			err := func() error {
-				state := PodState{Name: podName, PausePID: pid, CreatedAt: time.Now()}
+				state := PodState{
+					Name:      podName,
+					PausePID:  pid,
+					HostIf:    hostif,
+					CreatedAt: time.Now(),
+				}
 				if err := os.MkdirAll(podDir, 0755); err != nil {
 					return fmt.Errorf("mkdir %s: %w", podDir, err)
 				}
@@ -460,4 +472,10 @@ func readPod(podName string) (PodState, error) {
 		return state, fmt.Errorf("unmarshaling %s json: %w", path, err)
 	}
 	return state, nil
+}
+
+func podInterfaceNames(podName string) (hostIf string, podIf string) {
+	sum := sha256.Sum256([]byte(podName))
+	suffix := hex.EncodeToString(sum[:])[:8]
+	return "vh" + suffix, "vp" + suffix
 }

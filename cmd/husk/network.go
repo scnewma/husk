@@ -12,19 +12,22 @@ func EnsureBridge(name, cidr string) error {
 		return runCmd("ip", "link", "set", name, "up")
 	}
 
-	commands := [][]string{
+	return runCmds([][]string{
 		{"ip", "link", "add", name, "type", "bridge"},
 		{"ip", "addr", "add", cidr, "dev", name},
 		{"ip", "link", "set", name, "up"},
-	}
+	})
+}
 
-	for _, args := range commands {
-		if err := runCmd(args[0], args[1:]...); err != nil {
-			return err
-		}
-	}
+func CreateVethPair(hostif, podif, bridgeName string) error {
+	// cleanup previous runs
+	_ = runCmd("ip", "link", "del", hostif)
 
-	return nil
+	return runCmds([][]string{
+		{"ip", "link", "add", hostif, "type", "veth", "peer", "name", podif},
+		{"ip", "link", "set", hostif, "master", bridgeName},
+		{"ip", "link", "set", hostif, "up"},
+	})
 }
 
 func BringUpLoopbackIf(pid int) error {

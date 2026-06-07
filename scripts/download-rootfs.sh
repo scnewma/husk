@@ -30,3 +30,12 @@ mkdir -p "${ROOTFS_DIR}"
 tar -xzf "${TARBALL_PATH}" -C "${ROOTFS_DIR}"
 
 echo "Downloaded ${TARBALL_PATH} and extracted to ${ROOTFS_DIR}"
+
+cat > ${ROOTFS_DIR}/etc/resolv.conf <<EOF
+# public dns for now
+nameserver 1.1.1.1
+options edns0 trust-ad
+search .
+EOF
+
+echo "Injected resolv.conf at ${ROOTFS_DIR}/etc/resolve.conf"

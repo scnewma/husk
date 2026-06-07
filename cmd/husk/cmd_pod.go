@@ -10,13 +10,17 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
+)
+
+const (
+	bridgeName = "husk0"
+	bridgeCIDR = "10.88.0.1/16"
 )
 
 func podCommand() *cobra.Command {
@@ -73,10 +77,12 @@ func podCreateCommand() *cobra.Command {
 
 			pid := c.Process.Pid
 
-			// bring up loopback interface
-			nsenter := exec.Command("nsenter", "-t", strconv.Itoa(pid), "-n", "ip", "link", "set", "lo", "up")
-			if err := nsenter.Run(); err != nil {
-				return fmt.Errorf("bringing up loopback: %w", err)
+			// Set Up Pod Network
+			if err := EnsureBridge(bridgeName, bridgeCIDR); err != nil {
+				return err
+			}
+			if err := BringUpLoopbackIf(pid); err != nil {
+				return err
 			}
 
 			// save pod state

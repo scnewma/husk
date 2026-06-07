@@ -657,51 +657,297 @@ In a shared network namespace, `localhost` is shared too.
 
 ## Goal
 
-Give each pod an IP address on a simple bridge.
+Give each pod an IP address on a simple host bridge, implemented from code.
 
-## Target command
+For this learning stage, shell out to `ip`, `nsenter`, `sysctl`, and `iptables`. Later you can replace this with netlink/nftables libraries.
 
-```sh
-sudo husk pod create demo
-sudo husk run --pod demo --rootfs ./rootfs ping -c 1 1.1.1.1
-```
-
-## Tasks
-
-Create a host bridge:
+The target network looks like this:
 
 ```txt
-husk0: 10.88.0.1/16
+host netns:
+  husk0       10.88.0.1/16
+    |
+  vh-<pod>    host side of veth
+    |
+    | virtual ethernet cable
+    |
+pod netns:
+  eth0        10.88.0.x/16
+  default via 10.88.0.1
 ```
 
-For each pod:
+---
 
-1. create a veth pair
-2. attach host side to `husk0`
-3. move pod side into the pod netns
-4. rename pod side to `eth0`
-5. assign pod IP
-6. set default route
-7. enable NAT on host
+## Stage 10.1: Add a command runner
 
-It is okay to shell out to `ip` and `iptables`/`nft` at first.
+Create a helper for invoking host networking tools:
 
-## Success checks
+```go
+func runCmd(name string, args ...string) error {
+	c := exec.Command(name, args...)
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("%s %v: %w", name, args, err)
+	}
+	return nil
+}
+```
 
-Inside pod:
+For commands where failure is okay, add:
+
+```go
+func tryRunCmd(name string, args ...string) {
+	_ = runCmd(name, args...)
+}
+```
+
+---
+
+## Stage 10.2: Ensure the host bridge exists
+
+Implement:
+
+```go
+const (
+	bridgeName = "husk0"
+	bridgeCIDR = "10.88.0.1/16"
+)
+
+func ensureBridge() error {
+	if err := exec.Command("ip", "link", "show", bridgeName).Run(); err == nil {
+		_ = runCmd("ip", "link", "set", bridgeName, "up")
+		return nil
+	}
+
+	if err := runCmd("ip", "link", "add", bridgeName, "type", "bridge"); err != nil {
+		return err
+	}
+	if err := runCmd("ip", "addr", "add", bridgeCIDR, "dev", bridgeName); err != nil {
+		return err
+	}
+	if err := runCmd("ip", "link", "set", bridgeName, "up"); err != nil {
+		return err
+	}
+	return nil
+}
+```
+
+Call this from `pod create` after the pause process starts.
+
+---
+
+## Stage 10.3: Generate safe interface names
+
+Linux interface names are limited to 15 characters. Do not use the raw pod name directly.
+
+Implement something like:
+
+```go
+func podInterfaceNames(podName string) (hostIf string, podIf string) {
+	sum := sha256.Sum256([]byte(podName))
+	suffix := hex.EncodeToString(sum[:])[:8]
+	return "vh" + suffix, "vp" + suffix
+}
+```
+
+Examples:
+
+```txt
+host side: vh1a2b3c4d
+pod side:  vp1a2b3c4d
+```
+
+---
+
+## Stage 10.4: Create and attach the veth pair
+
+Implement the host-side half:
+
+```go
+func createVeth(hostIf, podIf string) error {
+	// Clean up from a previous failed create. Deleting one side deletes the pair.
+	tryRunCmd("ip", "link", "del", hostIf)
+
+	if err := runCmd("ip", "link", "add", hostIf, "type", "veth", "peer", "name", podIf); err != nil {
+		return err
+	}
+	if err := runCmd("ip", "link", "set", hostIf, "master", bridgeName); err != nil {
+		return err
+	}
+	if err := runCmd("ip", "link", "set", hostIf, "up"); err != nil {
+		return err
+	}
+	return nil
+}
+```
+
+---
+
+## Stage 10.5: Move the pod side into the pause netns
+
+Implement:
+
+```go
+func moveVethToPod(podIf string, pausePID int) error {
+	return runCmd("ip", "link", "set", podIf, "netns", strconv.Itoa(pausePID))
+}
+```
+
+After this, `podIf` no longer exists in the host network namespace.
+
+---
+
+## Stage 10.6: Configure `eth0` inside the pod netns
+
+Use `nsenter` for now:
+
+```go
+func nsenterNet(pausePID int, args ...string) error {
+	full := append([]string{"-t", strconv.Itoa(pausePID), "-n"}, args...)
+	return runCmd("nsenter", full...)
+}
+
+func configurePodInterface(pausePID int, podIf string, podIP string) error {
+	if err := nsenterNet(pausePID, "ip", "link", "set", podIf, "name", "eth0"); err != nil {
+		return err
+	}
+	if err := nsenterNet(pausePID, "ip", "addr", "add", podIP+"/16", "dev", "eth0"); err != nil {
+		return err
+	}
+	if err := nsenterNet(pausePID, "ip", "link", "set", "eth0", "up"); err != nil {
+		return err
+	}
+	if err := nsenterNet(pausePID, "ip", "link", "set", "lo", "up"); err != nil {
+		return err
+	}
+	if err := nsenterNet(pausePID, "ip", "route", "add", "default", "via", "10.88.0.1"); err != nil {
+		return err
+	}
+	return nil
+}
+```
+
+For the first version, hardcode:
+
+```go
+podIP := "10.88.0.2"
+```
+
+Later, store allocated pod IPs in `pod.json`.
+
+---
+
+## Stage 10.7: Wire it into `pod create`
+
+After the pause process starts and before writing pod state:
+
+```go
+func setupPodNetwork(podName string, pausePID int, podIP string) error {
+	if err := ensureBridge(); err != nil {
+		return err
+	}
+
+	hostIf, podIf := podInterfaceNames(podName)
+
+	if err := createVeth(hostIf, podIf); err != nil {
+		return err
+	}
+	if err := moveVethToPod(podIf, pausePID); err != nil {
+		return err
+	}
+	if err := configurePodInterface(pausePID, podIf, podIP); err != nil {
+		return err
+	}
+	return nil
+}
+```
+
+In `pod create`:
+
+```go
+podIP := "10.88.0.2"
+if err := setupPodNetwork(podName, c.Process.Pid, podIP); err != nil {
+	_ = c.Process.Signal(syscall.SIGTERM)
+	return fmt.Errorf("setup pod network: %w", err)
+}
+```
+
+Also add fields to pod state:
+
+```go
+type PodState struct {
+	Name      string    `json:"name"`
+	PausePID  int       `json:"pause_pid"`
+	PodIP     string    `json:"pod_ip"`
+	HostIf    string    `json:"host_if"`
+	CreatedAt time.Time `json:"created_at"`
+}
+```
+
+---
+
+## Stage 10.8: Clean up networking in `pod rm`
+
+Before removing pod state, delete the host side of the veth pair:
+
+```go
+func cleanupPodNetwork(state PodState) {
+	if state.HostIf != "" {
+		tryRunCmd("ip", "link", "del", state.HostIf)
+	}
+}
+```
+
+Call it from `pod rm` after reading state:
+
+```go
+cleanupPodNetwork(state)
+```
+
+Deleting one side of a veth pair deletes the whole pair. The bridge can remain.
+
+---
+
+## Stage 10.9: Add forwarding and NAT from code
+
+For outbound internet, add:
+
+```go
+func enableForwardingAndNAT() error {
+	if err := runCmd("sysctl", "-w", "net.ipv4.ip_forward=1"); err != nil {
+		return err
+	}
+
+	// Avoid duplicate NAT rules if possible.
+	check := exec.Command("iptables", "-t", "nat", "-C", "POSTROUTING", "-s", "10.88.0.0/16", "!", "-o", bridgeName, "-j", "MASQUERADE")
+	if err := check.Run(); err == nil {
+		return nil
+	}
+
+	return runCmd("iptables", "-t", "nat", "-A", "POSTROUTING", "-s", "10.88.0.0/16", "!", "-o", bridgeName, "-j", "MASQUERADE")
+}
+```
+
+Call it from `pod create` after `ensureBridge`.
+
+For a learning runtime, it is okay to leave the NAT rule installed globally. Later, add a `husk network cleanup` command.
+
+---
+
+## Stage 10.10: Verify through husk only
 
 ```sh
-ip addr show eth0
-ip route
-ping -c 1 10.88.0.1
-ping -c 1 1.1.1.1
+sudo ./husk pod create demo
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ip addr show eth0; ip route; ping -c 1 10.88.0.1'
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 1.1.1.1'
 ```
+
+If IP ping works but DNS does not, copy resolver config into your rootfs or add a later stage for generating `/etc/resolv.conf`.
 
 ## What you should learn
 
-Container networking is normal Linux networking: bridges, veth pairs, routes, and NAT.
-
----
+Container networking is normal Linux networking: bridges, veth pairs, routes, forwarding, and NAT.
 
 # Stage 11: Writable container layers
 

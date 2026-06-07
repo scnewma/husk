@@ -85,7 +85,10 @@ func podCreateCommand() *cobra.Command {
 				return err
 			}
 			hostif, podif := podInterfaceNames(podName)
-			if err := CreateVethPair(hostif, podif, bridgeName); err != nil {
+			if err := CreateVethPair(hostif, podif); err != nil {
+				return err
+			}
+			if err := AttachToBridge(hostif, bridgeName); err != nil {
 				return err
 			}
 			if err := BringUpLoopbackIf(pid); err != nil {

@@ -37,6 +37,7 @@ func (f *runFlags) ChildFlags() []string {
 	return fs
 }
 
+// run an isolated process, not in a pod
 func runCommand(_ *slog.Logger) *cobra.Command {
 	opts := runFlags{}
 

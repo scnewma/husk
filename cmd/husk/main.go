@@ -29,7 +29,9 @@ func run() error {
 		}))
 
 	cmd := &cobra.Command{
-		Use: "husk",
+		Use:           "husk",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			if DebugEnabled() {
 				logger.Debug("debug logging enabled", "command", cmd.CommandPath())
@@ -41,6 +43,7 @@ func run() error {
 		runCommand(logger),
 		podCommand(),
 		childCommand(logger),
+		pauseCommand(),
 	)
 
 	return cmd.Execute()

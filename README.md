@@ -580,7 +580,7 @@ Bring up loopback inside the pod network namespace.
 ## Target command
 
 ```sh
-sudo husk run --pod demo --rootfs ./rootfs /bin/sh -c 'ip link show lo'
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ip link show lo'
 ```
 
 ## Tasks
@@ -597,16 +597,52 @@ Or implement it with netlink later.
 
 ## Success check
 
-Run two containers in the same pod. In one:
+First verify loopback works inside a pod container:
 
 ```sh
-python3 -m http.server 8080
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c '
+  ip link show lo
+  ping -c 1 127.0.0.1
+'
 ```
 
-In another:
+Then verify two containers are in the same network namespace:
 
 ```sh
-wget -O- http://127.0.0.1:8080
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'readlink /proc/self/ns/net'
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'readlink /proc/self/ns/net'
+```
+
+The namespace IDs should match.
+
+Optional stronger check: run a tiny HTTP server in one container and fetch it from another over `127.0.0.1`. Alpine minirootfs may not include the needed BusyBox applets by default, so install extras into the rootfs from the host first:
+
+```sh
+sudo cp /etc/resolv.conf ./rootfs/etc/resolv.conf
+sudo chroot ./rootfs apk update
+sudo chroot ./rootfs apk add busybox-extras
+```
+
+In terminal 1:
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c '
+  mkdir -p /tmp/www
+  echo hello-from-pod > /tmp/www/index.html
+  httpd -f -p 127.0.0.1:8080 -h /tmp/www
+'
+```
+
+In terminal 2:
+
+```sh
+sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'wget -O- http://127.0.0.1:8080'
+```
+
+Expected output:
+
+```txt
+hello-from-pod
 ```
 
 They should communicate over localhost because they share a network namespace.

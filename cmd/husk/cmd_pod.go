@@ -406,6 +406,10 @@ func podRemoveCommand() *cobra.Command {
 				return fmt.Errorf("SIGTERM %d: %w", state.PausePID, err)
 			}
 
+			if err := DeleteVeth(state.HostIf); err != nil {
+				return err
+			}
+
 			return os.RemoveAll(podDir(podName))
 		},
 	}

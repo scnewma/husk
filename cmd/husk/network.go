@@ -20,9 +20,13 @@ func EnsureBridge(name, cidr string) error {
 
 func CreateVethPair(hostif, podif string) error {
 	// cleanup previous runs
-	_ = runCmd("ip", "link", "del", hostif)
+	_ = DeleteVeth(hostif)
 
 	return runCmd("ip", "link", "add", hostif, "type", "veth", "peer", "name", podif)
+}
+
+func DeleteVeth(hostif string) error {
+	return runCmd("ip", "link", "del", hostif)
 }
 
 func AttachToBridge(hostif, bridgeName string) error {

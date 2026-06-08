@@ -170,12 +170,17 @@ func (f *PodRunFlags) ChildFlags(subcommand string) []string {
 //	-> child (create NEWNS | NEWPID)
 func podRunCommand() *cobra.Command {
 	var fs PodRunFlags
+	var (
+		memFlag string
+		cpuFlag int
+	)
 
 	cmd := &cobra.Command{
 		Use: "run",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			containerID := generateName()
+
 			if fs.RootFS != "" {
-				containerID := generateHostname()
 				overlay, err := NewOverlay(containerID, fs.RootFS)
 				if err != nil {
 					return fmt.Errorf("preparing overlayfs: %w", err)
@@ -188,10 +193,22 @@ func podRunCommand() *cobra.Command {
 
 				defer func() {
 					if err := overlay.Unmount(); err != nil {
-						fmt.Fprintf(os.Stderr, "unmount overlay: %w", err)
+						fmt.Fprintf(os.Stderr, "unmount overlay: %v", err)
 					}
 				}()
 			}
+
+			cgroups, err := CreateCgroups(containerID, memFlag, cpuFlag)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				// This isn't perfect cleanup. If any processes are still
+				// in the cgroup, it will fail to remove
+				if err := cgroups.Remove(); err != nil {
+					fmt.Fprintf(os.Stderr, "remove cgroups: %v", err)
+				}
+			}()
 
 			c := exec.Command("/proc/self/exe",
 				append(fs.ChildFlags("join"), args...)...)
@@ -199,11 +216,22 @@ func podRunCommand() *cobra.Command {
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 
-			return c.Run()
+			if err := c.Start(); err != nil {
+				return err
+			}
+
+			if err := cgroups.AddProc(c.Process.Pid); err != nil {
+				_ = c.Process.Kill()
+				return err
+			}
+
+			return c.Wait()
 		},
 	}
 
 	fs.AddFlags(cmd)
+	cmd.Flags().StringVar(&memFlag, "memory", "", "The amount of memory the container can use")
+	cmd.Flags().IntVar(&cpuFlag, "cpus", -1, "The amount of cpus the container can use")
 
 	return cmd
 }

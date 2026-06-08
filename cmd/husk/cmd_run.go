@@ -75,7 +75,7 @@ func childCommand(logger *slog.Logger) *cobra.Command {
 			// UTS namespace
 			hostname := opts.Hostname
 			if hostname == "" {
-				hostname = generateHostname()
+				hostname = generateName()
 			}
 			if err := unix.Sethostname([]byte(hostname)); err != nil {
 				return fmt.Errorf("setting hostname: %w", err)

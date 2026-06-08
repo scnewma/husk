@@ -50,7 +50,7 @@ var (
 	}
 )
 
-func generateHostname() string {
+func generateName() string {
 	ai := rand.IntN(len(adjectives))
 	ni := rand.IntN(len(nouns))
 	return adjectives[ai] + "-" + nouns[ni]

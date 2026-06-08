@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os/exec"
 	"strconv"
 )
@@ -33,17 +32,23 @@ func AttachToBridge(hostif, bridgeName string) error {
 	})
 }
 
-// RelocatePodif moves the pod side of the veth pair into the network
-// namespace of the pod.
-func RelocatePodif(podif string, pausePID int) error {
+// ConfigurePodif moves the pod side of the veth pair into the network
+// namespace of the pod, renames it, assigns an IP address, and brings up
+// the interface.
+func ConfigurePodif(podif string, pausePID int, addr string, gateway string) error {
 	pid := strconv.Itoa(pausePID)
-	return runCmd("ip", "link", "set", podif, "netns", pid)
-}
-
-func BringUpLoopbackIf(pid int) error {
-	nsenter := exec.Command("nsenter", "-t", strconv.Itoa(pid), "-n", "ip", "link", "set", "lo", "up")
-	if err := nsenter.Run(); err != nil {
-		return fmt.Errorf("bringing up loopback: %w", err)
-	}
-	return nil
+	return runCmds([][]string{
+		// move if into ns
+		{"ip", "link", "set", podif, "netns", pid},
+		// rename to eth0
+		{"nsenter", "-t", pid, "-n", "ip", "link", "set", podif, "name", "eth0"},
+		// add ip addr
+		{"nsenter", "-t", pid, "-n", "ip", "addr", "add", addr, "dev", "eth0"},
+		// bring up eth0
+		{"nsenter", "-t", pid, "-n", "ip", "link", "set", "eth0", "up"},
+		// bring up loopback
+		{"nsenter", "-t", pid, "-n", "ip", "link", "set", "lo", "up"},
+		// add default route
+		{"nsenter", "-t", pid, "-n", "ip", "route", "add", "default", "via", gateway},
+	})
 }

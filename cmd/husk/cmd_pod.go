@@ -22,7 +22,8 @@ import (
 
 const (
 	bridgeName = "husk0"
-	bridgeCIDR = "10.88.0.1/16"
+	gatewayIP  = "10.88.0.1"
+	bridgeCIDR = gatewayIP + "/16"
 )
 
 func podCommand() *cobra.Command {
@@ -47,6 +48,7 @@ type PodState struct {
 	PausePID  int       `json:"pause_pid"`
 	CreatedAt time.Time `json:"created_at"`
 	HostIf    string    `json:"host_if"`
+	PodIf     string    `json:"pod_if"`
 }
 
 func podCreateCommand() *cobra.Command {
@@ -93,19 +95,18 @@ func podCreateCommand() *cobra.Command {
 			if err := AttachToBridge(hostif, bridgeName); err != nil {
 				return err
 			}
-			if err := RelocatePodif(podif, pid); err != nil {
-				return err
-			}
-			if err := BringUpLoopbackIf(pid); err != nil {
+			if err := ConfigurePodif(podif, pid, "10.88.0.2/16", gatewayIP); err != nil {
 				return err
 			}
 
 			// save pod state
 			err = func() error {
 				state := PodState{
-					Name:      podName,
-					PausePID:  pid,
-					HostIf:    hostif,
+					Name:     podName,
+					PausePID: pid,
+					HostIf:   hostif,
+					// before it's renamed to eth0 in the pod
+					PodIf:     podif,
 					CreatedAt: time.Now(),
 				}
 				if err := os.MkdirAll(podDir, 0755); err != nil {
@@ -333,7 +334,9 @@ func podChildCommand() *cobra.Command {
 }
 
 func podListCommand() *cobra.Command {
-	return &cobra.Command{
+	var outputJSON bool
+
+	cmd := &cobra.Command{
 		Use: "ls",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			podFiles, err := filepath.Glob(PodsDir + "/*/pod.json")
@@ -345,9 +348,7 @@ func podListCommand() *cobra.Command {
 				return nil
 			}
 
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "NAME\tPAUSE PID\tCREATED")
-
+			var states []PodState
 			for _, path := range podFiles {
 				podName := filepath.Base(filepath.Dir(path))
 
@@ -355,13 +356,30 @@ func podListCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				states = append(states, state)
 
-				fmt.Fprintf(w, "%s\t%d\t%s\n", state.Name, state.PausePID, humanReadable(time.Since(state.CreatedAt)))
+			}
+
+			if outputJSON {
+				if err := json.NewEncoder(os.Stdout).Encode(states); err != nil {
+					return err
+				}
+				return nil
+			}
+
+			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "NAME\tPAUSE PID\tHOST IF\tCREATED")
+			for _, state := range states {
+				fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", state.Name, state.PausePID, state.HostIf, humanReadable(time.Since(state.CreatedAt)))
 			}
 
 			return w.Flush()
 		},
 	}
+
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "Output JSON")
+
+	return cmd
 }
 
 func podRemoveCommand() *cobra.Command {

@@ -54,6 +54,8 @@ func podCreateCommand() *cobra.Command {
 		Use:  "create",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var err error
+
 			podName := args[0]
 			if err := validatePodName(podName); err != nil {
 				return err
@@ -91,12 +93,15 @@ func podCreateCommand() *cobra.Command {
 			if err := AttachToBridge(hostif, bridgeName); err != nil {
 				return err
 			}
+			if err := RelocatePodif(podif, pid); err != nil {
+				return err
+			}
 			if err := BringUpLoopbackIf(pid); err != nil {
 				return err
 			}
 
 			// save pod state
-			err := func() error {
+			err = func() error {
 				state := PodState{
 					Name:      podName,
 					PausePID:  pid,

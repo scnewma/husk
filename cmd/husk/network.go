@@ -33,6 +33,13 @@ func AttachToBridge(hostif, bridgeName string) error {
 	})
 }
 
+// RelocatePodif moves the pod side of the veth pair into the network
+// namespace of the pod.
+func RelocatePodif(podif string, pausePID int) error {
+	pid := strconv.Itoa(pausePID)
+	return runCmd("ip", "link", "set", podif, "netns", pid)
+}
+
 func BringUpLoopbackIf(pid int) error {
 	nsenter := exec.Command("nsenter", "-t", strconv.Itoa(pid), "-n", "ip", "link", "set", "lo", "up")
 	if err := nsenter.Run(); err != nil {

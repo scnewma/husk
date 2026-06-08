@@ -1129,38 +1129,6 @@ sudo iptables -t nat -S
 
 ---
 
-## Stage 10.12: DNS check
-
-### Goal
-
-Distinguish network reachability from DNS configuration.
-
-### What to implement
-
-Nothing required in the runtime yet. Alpine minirootfs may not have useful resolver config.
-
-For now, either copy the host resolver config into the rootfs or add a later stage where `husk` generates `/etc/resolv.conf` for containers.
-
-### Verification
-
-If this works:
-
-```sh
-sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 1.1.1.1'
-```
-
-but this fails:
-
-```sh
-sudo ./husk pod run --pod demo --rootfs ./rootfs -- /bin/sh -c 'ping -c 1 alpine.org'
-```
-
-then networking works and DNS is the missing piece.
-
-## What you should learn
-
-Container networking is normal Linux networking: bridges, veth pairs, routes, forwarding, and NAT.
-
 # Stage 11: Writable container layers
 
 ## Goal

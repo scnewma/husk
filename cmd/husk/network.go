@@ -82,3 +82,12 @@ func SetupMasquerade() error {
 	}
 	return nil
 }
+
+func CleanupMasquerade() error {
+	for _, rule := range [][]string{masquerade, forwardAccept, returnConntrack} {
+		if err := runCmd(append([]string{"iptables", "-D"}, rule...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

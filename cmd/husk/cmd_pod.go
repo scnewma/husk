@@ -174,11 +174,31 @@ func podRunCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "run",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if fs.RootFS != "" {
+				containerID := generateHostname()
+				overlay, err := NewOverlay(containerID, fs.RootFS)
+				if err != nil {
+					return fmt.Errorf("preparing overlayfs: %w", err)
+				}
+
+				if err := overlay.Mount(); err != nil {
+					return err
+				}
+				fs.RootFS = overlay.MergedDir
+
+				defer func() {
+					if err := overlay.Unmount(); err != nil {
+						fmt.Fprintf(os.Stderr, "unmount overlay: %w", err)
+					}
+				}()
+			}
+
 			c := exec.Command("/proc/self/exe",
 				append(fs.ChildFlags("join"), args...)...)
 			c.Stdin = os.Stdin
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
+
 			return c.Run()
 		},
 	}
@@ -410,6 +430,9 @@ func podRemoveCommand() *cobra.Command {
 			}
 
 			if err := DeleteVeth(state.HostIf); err != nil {
+				return err
+			}
+			if err := CleanupMasquerade(); err != nil {
 				return err
 			}
 

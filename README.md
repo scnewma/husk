@@ -1083,38 +1083,6 @@ Expected: command fails.
 
 ---
 
-## Stage 10.10: Enable host forwarding
-
-### Goal
-
-Allow the host to route packets from the pod network to other networks.
-
-### What to implement
-
-Have your runtime enable IPv4 forwarding:
-
-```txt
-sysctl -w net.ipv4.ip_forward=1
-```
-
-This is a host-level setting. For the learning version, doing this during `pod create` is okay.
-
-### Verification
-
-```sh
-cat /proc/sys/net/ipv4/ip_forward
-```
-
-Expected:
-
-```txt
-1
-```
-
-This alone does not make internet access work. It only allows forwarding.
-
----
-
 ## Stage 10.11: Add NAT for outbound internet
 
 ### Goal

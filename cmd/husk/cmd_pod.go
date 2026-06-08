@@ -98,6 +98,9 @@ func podCreateCommand() *cobra.Command {
 			if err := ConfigurePodif(podif, pid, "10.88.0.2/16", gatewayIP); err != nil {
 				return err
 			}
+			if err := SetupMasquerade(); err != nil {
+				return err
+			}
 
 			// save pod state
 			err = func() error {

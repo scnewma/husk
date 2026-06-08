@@ -56,3 +56,29 @@ func ConfigurePodif(podif string, pausePID int, addr string, gateway string) err
 		{"nsenter", "-t", pid, "-n", "ip", "route", "add", "default", "via", gateway},
 	})
 }
+
+// these are partial commands that assume they are prefixed with `iptables {-A|-C}`
+var (
+	masquerade = []string{
+		"POSTROUTING", "-t", "nat", "-s", bridgeCIDR, "!", "-o", bridgeName, "-j", "MASQUERADE",
+	}
+	forwardAccept = []string{
+		"FORWARD", "-i", bridgeName, "!", "-o", bridgeName, "-j", "ACCEPT",
+	}
+	returnConntrack = []string{
+		"FORWARD", "-o", bridgeName, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT",
+	}
+)
+
+func SetupMasquerade() error {
+	for _, rule := range [][]string{masquerade, forwardAccept, returnConntrack} {
+		// check if rule exists already
+		if err := runCmd(append([]string{"iptables", "-C"}, rule...)...); err != nil {
+			// rule does not exist, so add it
+			if err := runCmd(append([]string{"iptables", "-A"}, rule...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
